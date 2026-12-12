@@ -206,7 +206,7 @@ _wake_tasks: dict[int, asyncio.Task] = {}
 # Active 5-minute idle-joke background tasks & per-guild toggle (default: ON)
 _idle_joke_tasks: dict[int, asyncio.Task] = {}
 _joke_mode: dict[int, bool] = {}
-IDLE_JOKE_INTERVAL_SEC = 600.0  # 10 minutes without speaking or playing music
+IDLE_JOKE_INTERVAL_SEC = 900.0  # 15 minutes without speaking or playing music
 
 _THINKING_FILLERS = (
     "One moment, sir.",
@@ -1093,7 +1093,7 @@ def _start_listening(vc: discord.VoiceClient) -> None:
 
                 if music.is_paused(guild_id):
                     music.suspend_for_tts(vc)
-                log.info("10 min idle in #%s — cracking joke: %r", vc.channel.name, joke)
+                log.info("15 min idle in #%s — cracking joke: %r", vc.channel.name, joke)
                 await tts.speak(vc, joke, interruptible=True)
                 last_activity["ts"] = time.monotonic()
         except asyncio.CancelledError:
