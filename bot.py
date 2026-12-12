@@ -206,7 +206,15 @@ _wake_tasks: dict[int, asyncio.Task] = {}
 # Active 5-minute idle-joke background tasks & per-guild toggle (default: ON)
 _idle_joke_tasks: dict[int, asyncio.Task] = {}
 _joke_mode: dict[int, bool] = {}
-IDLE_JOKE_INTERVAL_SEC = 300.0  # 5 minutes without speaking or playing music
+IDLE_JOKE_INTERVAL_SEC = 600.0  # 10 minutes without speaking or playing music
+
+_THINKING_FILLERS = (
+    "One moment, sir.",
+    "Let me check, sir.",
+    "Thinking on that, sir.",
+    "Just a second, sir.",
+    "Looking into it, sir.",
+)
 
 
 def _is_joke_mode_on(guild_id: int) -> bool:
@@ -912,12 +920,23 @@ def _start_listening(vc: discord.VoiceClient) -> None:
                 else:
                     member_names.append(m.display_name)
 
-            reply, tool_calls = await brain.ask_with_tools(
-                vc.guild.id,
-                clean_transcript,
-                member_names,
-                is_followup=is_post_answer_followup,
+            gemini_task = asyncio.create_task(
+                brain.ask_with_tools(
+                    vc.guild.id,
+                    clean_transcript,
+                    member_names,
+                    is_followup=is_post_answer_followup,
+                )
             )
+            # If Gemini takes >0.85s and music isn't playing, play a quick pre-cached
+            # confirmation filler ("One moment, sir.", "Looking into it, sir.") in parallel!
+            done_set, _ = await asyncio.wait({gemini_task}, timeout=0.85)
+            if not done_set and not vc.is_playing() and not tts.is_speaking and busy_flag["gen"] == my_req_gen:
+                if music.is_paused(vc.guild.id):
+                    music.suspend_for_tts(vc)
+                await tts.speak(vc, random.choice(_THINKING_FILLERS))
+
+            reply, tool_calls = await gemini_task
             log.info("Gemini text reply=%r tools=%r (gate=%r)", reply, tool_calls, transcript)
 
             # Discard stale response if a newer voice command arrived while Gemini was thinking!
@@ -1074,7 +1093,7 @@ def _start_listening(vc: discord.VoiceClient) -> None:
 
                 if music.is_paused(guild_id):
                     music.suspend_for_tts(vc)
-                log.info("5 min idle in #%s — cracking joke: %r", vc.channel.name, joke)
+                log.info("10 min idle in #%s — cracking joke: %r", vc.channel.name, joke)
                 await tts.speak(vc, joke, interruptible=True)
                 last_activity["ts"] = time.monotonic()
         except asyncio.CancelledError:
@@ -1225,6 +1244,7 @@ async def on_ready() -> None:
         "Goodbye, sir.",
         "Joke mode is now turned on, sir.",
         "Joke mode is now turned off, sir.",
+        *_THINKING_FILLERS,
         "Nothing is playing, sir.",
         "Nothing is paused, sir.",
         "I could not find that song, sir.",

@@ -322,13 +322,13 @@ class HamvisBrain:
         return reply or "I'm afraid I drew a blank on that one, sir."
 
     async def generate_idle_joke(self) -> str:
-        """Generate a fresh, witty British J.A.R.V.I.S.-style random joke to break 5 minutes of silence."""
+        """Generate a fresh, witty British J.A.R.V.I.S.-style random joke to break 10 minutes of silence."""
         fallback_jokes = (
             "Pardon the interruption, gentlemen, it has been terribly quiet. Why do programmers prefer dark mode? Because light attracts bugs.",
-            "It seems I have been ignored for five whole minutes. Anyway, why did the scarecrow win an award? Because he was outstanding in his field.",
+            "It seems I have been ignored for ten whole minutes. Anyway, why did the scarecrow win an award? Because he was outstanding in his field.",
             "A quick joke to break the silence, sir. I told my computer I needed a break, and now it will not stop sending me Kit-Kat ads.",
             "Forgive me for chiming in, sir, I was getting bored. Why don't skeletons fight each other? They simply don't have the guts.",
-            "Five minutes of silence is far too long for my circuits. What do you call a fake noodle? An impasta.",
+            "Ten minutes of silence is far too long for my circuits. What do you call a fake noodle? An impasta.",
             "Allow me to liven up the room, sir. Why did the math book look so sad? Because it had far too many problems.",
             "Since no one has spoken to me in ages, here is a joke. Parallel lines have so much in common, it is a shame they will never meet.",
         )
@@ -339,7 +339,7 @@ class HamvisBrain:
                 self._client.aio.models.generate_content(
                     model=self.model,
                     contents=(
-                        "Break a 5-minute silence in a Discord voice call with ONE short, genuinely funny, "
+                        "Break a 10-minute silence in a Discord voice call with ONE short, genuinely funny, "
                         "random joke (different every time — tech, dad joke, dark-ish clever pun, or dry British wit). "
                         "Keep it to 1 or 2 short spoken sentences with no markdown, asterisks, or emojis."
                     ),
