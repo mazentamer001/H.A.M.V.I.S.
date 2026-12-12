@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+import random
 import time
 from collections import deque
 from typing import Any
@@ -313,6 +314,47 @@ class HamvisBrain:
     async def ask(self, guild_id: int, question: str) -> str:
         reply, _ = await self.ask_with_tools(guild_id, question)
         return reply or "I'm afraid I drew a blank on that one, sir."
+
+    async def generate_idle_joke(self) -> str:
+        """Generate a fresh, witty British J.A.R.V.I.S.-style random joke to break 5 minutes of silence."""
+        fallback_jokes = (
+            "Pardon the interruption, gentlemen, it has been terribly quiet. Why do programmers prefer dark mode? Because light attracts bugs.",
+            "It seems I have been ignored for five whole minutes. Anyway, why did the scarecrow win an award? Because he was outstanding in his field.",
+            "A quick joke to break the silence, sir. I told my computer I needed a break, and now it will not stop sending me Kit-Kat ads.",
+            "Forgive me for chiming in, sir, I was getting bored. Why don't skeletons fight each other? They simply don't have the guts.",
+            "Five minutes of silence is far too long for my circuits. What do you call a fake noodle? An impasta.",
+            "Allow me to liven up the room, sir. Why did the math book look so sad? Because it had far too many problems.",
+            "Since no one has spoken to me in ages, here is a joke. Parallel lines have so much in common, it is a shame they will never meet.",
+        )
+        if not self._client:
+            return random.choice(fallback_jokes)
+        try:
+            resp = await asyncio.wait_for(
+                self._client.aio.models.generate_content(
+                    model=self.model,
+                    contents=(
+                        "Break a 5-minute silence in a Discord voice call with ONE short, genuinely funny, "
+                        "random joke (different every time — tech, dad joke, dark-ish clever pun, or dry British wit). "
+                        "Keep it to 1 or 2 short spoken sentences with no markdown, asterisks, or emojis."
+                    ),
+                    config=types.GenerateContentConfig(
+                        system_instruction=(
+                            "You are H.A.M.V.I.S., a witty British AI voice assistant inspired by J.A.R.V.I.S. "
+                            "Deliver one fresh spoken joke naturally without repeating classic overused 'atoms' jokes."
+                        ),
+                        thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
+                        max_output_tokens=90,
+                        temperature=1.1,
+                    ),
+                ),
+                timeout=6.0,
+            )
+            joke = (resp.text or "").strip().strip("\"'")
+            if joke:
+                return joke
+        except Exception as exc:
+            log.debug("Idle joke generation fallback (%s)", exc)
+        return random.choice(fallback_jokes)
 
     async def clean_song_query(self, raw_query: str) -> str:
         if not self._client or raw_query.startswith(("http://", "https://")):

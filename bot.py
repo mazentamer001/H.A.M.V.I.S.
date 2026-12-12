@@ -14,6 +14,7 @@ import logging
 import random
 import re
 import sys
+import time
 import warnings
 
 import discord
@@ -202,6 +203,9 @@ _guild_locks: dict[int, asyncio.Lock] = {}
 _desired_channel: dict[int, int | None] = {}
 # Active "wake <member>" channel-bounce tasks per guild
 _wake_tasks: dict[int, asyncio.Task] = {}
+# Active 5-minute idle-joke background tasks per guild
+_idle_joke_tasks: dict[int, asyncio.Task] = {}
+IDLE_JOKE_INTERVAL_SEC = 300.0  # 5 minutes without speaking or playing music
 
 
 def _stop_wake_task(guild_id: int) -> bool:
@@ -210,6 +214,12 @@ def _stop_wake_task(guild_id: int) -> bool:
         task.cancel()
         return True
     return False
+
+
+def _stop_idle_joke_task(guild_id: int) -> None:
+    task = _idle_joke_tasks.pop(guild_id, None)
+    if task and not task.done():
+        task.cancel()
 
 
 def _get_guild_lock(guild_id: int) -> asyncio.Lock:
@@ -389,6 +399,7 @@ def _start_listening(vc: discord.VoiceClient) -> None:
     detector = WakeWordDetector(config.extra_wake_phrases)
     sink_ref: list[WakeWordSink] = []
     busy_flag = {"active": False, "gen": 0}
+    last_activity = {"ts": time.monotonic()}
 
     async def _execute_action(
         action: str,
@@ -749,6 +760,12 @@ def _start_listening(vc: discord.VoiceClient) -> None:
         wav_bytes: bytes,
         high_conf: bool = False,
     ) -> None:
+        last_activity["ts"] = time.monotonic()
+        # If H.A.M.V.I.S is mid-idle-joke and someone interrupts with "Hey Jarvis", stop the joke immediately!
+        if tts.is_interruptible:
+            log.info("User %s interrupted idle joke with %r — stopping joke.", user_id, transcript)
+            tts.interrupt(vc)
+
         is_owner = _is_owner(user_id)
         expecting_direct_cmd = transcript.startswith("__CMD__:")
         is_post_answer_followup = transcript.startswith("__FOLLOWUP__:")
@@ -968,7 +985,7 @@ def _start_listening(vc: discord.VoiceClient) -> None:
         vc=vc,
         loop=loop,
         on_wake=on_wake,
-        is_bot_speaking=lambda: tts.is_speaking,
+        is_bot_speaking=lambda: tts.should_mute_listener,
         owner_user_ids=None if config.listen_all_users else config.owner_user_ids,
         priority_user_ids=config.owner_user_ids,
         whisper_model=config.whisper_model,
@@ -992,6 +1009,51 @@ def _start_listening(vc: discord.VoiceClient) -> None:
 
     vc.start_recording(sink, _on_recording_stopped)
     log.info("H.A.M.V.I.S is now listening in #%s", vc.channel.name)
+
+    # Start 5-minute idle-joke watcher for this voice session
+    _stop_idle_joke_task(vc.guild.id)
+
+    async def _idle_joke_loop() -> None:
+        guild_id = vc.guild.id
+        try:
+            while vc.is_connected():
+                await asyncio.sleep(5.0)
+                if not vc.is_connected():
+                    break
+                # Any outbound audio (music/singing OR speaking) or active command resets the 5-min timer
+                if vc.is_playing() or tts.is_speaking or busy_flag["active"]:
+                    last_activity["ts"] = time.monotonic()
+                    continue
+                if (time.monotonic() - last_activity["ts"]) < IDLE_JOKE_INTERVAL_SEC:
+                    continue
+                if not any(not m.bot for m in vc.channel.members):
+                    last_activity["ts"] = time.monotonic()
+                    continue
+
+                last_activity["ts"] = time.monotonic()
+                joke = await brain.generate_idle_joke()
+                # Re-verify nothing started while Gemini generated the joke
+                if (
+                    not vc.is_connected()
+                    or vc.is_playing()
+                    or tts.is_speaking
+                    or busy_flag["active"]
+                    or not any(not m.bot for m in vc.channel.members)
+                ):
+                    last_activity["ts"] = time.monotonic()
+                    continue
+
+                if music.is_paused(guild_id):
+                    music.suspend_for_tts(vc)
+                log.info("5 min idle in #%s — cracking joke: %r", vc.channel.name, joke)
+                await tts.speak(vc, joke, interruptible=True)
+                last_activity["ts"] = time.monotonic()
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.exception("Idle joke loop error in guild %s", guild_id)
+
+    _idle_joke_tasks[vc.guild.id] = asyncio.create_task(_idle_joke_loop())
 
 
 async def _connect_with_retry(channel: discord.VoiceChannel, attempts: int = 3) -> discord.VoiceClient:
@@ -1091,6 +1153,8 @@ async def leave_voice(guild: discord.Guild) -> None:
     """Stop listening and disconnect from voice in a guild."""
     _desired_channel[guild.id] = None
     _stop_wake_task(guild.id)
+    _stop_idle_joke_task(guild.id)
+    tts.interrupt(guild.voice_client)
     async with _get_guild_lock(guild.id):
         vc = guild.voice_client
         if vc is None:

@@ -25,6 +25,35 @@ class TTSEngine:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._speak_lock = asyncio.Lock()
         self.is_speaking: bool = False
+        self.is_interruptible: bool = False
+        self._interrupted: bool = False
+        self._active_done: asyncio.Event | None = None
+        self._active_stream_task: asyncio.Task | None = None
+        self._active_vc: discord.VoiceClient | None = None
+
+    @property
+    def should_mute_listener(self) -> bool:
+        """Mute inbound mic during normal replies, but keep listening during interruptible jokes."""
+        return self.is_speaking and not self.is_interruptible
+
+    def interrupt(self, vc: discord.VoiceClient | None = None) -> bool:
+        """Immediately stop an interruptible speech (e.g. an idle joke) without stopping listening."""
+        if not self.is_speaking or not self.is_interruptible:
+            return False
+        self._interrupted = True
+        self.is_interruptible = False
+        if self._active_stream_task and not self._active_stream_task.done():
+            self._active_stream_task.cancel()
+        target_vc = vc or self._active_vc
+        if target_vc is not None:
+            player = getattr(target_vc, "_player", None)
+            if player is not None:
+                target_vc._player = None
+                player.stop()
+        if self._active_done is not None:
+            self._active_done.set()
+        log.info("Interrupted active TTS playback cleanly.")
+        return True
 
     def _cache_path(self, text: str) -> Path:
         digest = hashlib.sha256(f"{self.voice}:{text}".encode("utf-8")).hexdigest()[:16]
@@ -56,18 +85,25 @@ class TTSEngine:
         await asyncio.gather(*(_one(p) for p in unique))
         log.info("Pre-cached %d common TTS replies (%s).", len(unique), self.voice)
 
-    async def speak(self, vc: discord.VoiceClient, text: str) -> None:
+    async def speak(
+        self,
+        vc: discord.VoiceClient,
+        text: str,
+        *,
+        interruptible: bool = False,
+    ) -> bool:
         """Speak text into the connected Discord VoiceClient.
 
         Uses instant local cache if pre-cached; otherwise streams edge-tts MP3 chunks
         directly into ffmpeg stdin so speech starts on the very first audio chunk.
+        Returns True if finished normally, False if interrupted or skipped.
         """
         if not vc or not vc.is_connected() or not text or not text.strip():
-            return
+            return False
 
         async with self._speak_lock:
             if not vc.is_connected():
-                return
+                return False
 
             done = asyncio.Event()
             loop = asyncio.get_running_loop()
@@ -78,6 +114,10 @@ class TTSEngine:
                 loop.call_soon_threadsafe(done.set)
 
             self.is_speaking = True
+            self.is_interruptible = interruptible
+            self._interrupted = False
+            self._active_done = done
+            self._active_vc = vc
             pipe_r_file = None
             stream_task: asyncio.Task | None = None
             try:
@@ -107,12 +147,15 @@ class TTSEngine:
                         try:
                             communicate = edge_tts.Communicate(text=text, voice=self.voice)
                             async for chunk in communicate.stream():
+                                if self._interrupted:
+                                    break
                                 if chunk["type"] == "audio":
                                     await asyncio.to_thread(pipe_w_file.write, chunk["data"])
                         except asyncio.CancelledError:
                             pass
                         except Exception:
-                            log.exception("Error streaming edge-tts audio")
+                            if not self._interrupted:
+                                log.exception("Error streaming edge-tts audio")
                         finally:
                             try:
                                 pipe_w_file.close()
@@ -120,6 +163,7 @@ class TTSEngine:
                                 pass
 
                     stream_task = asyncio.create_task(_feed_pipe())
+                    self._active_stream_task = stream_task
                     source = discord.FFmpegPCMAudio(
                         pipe_r_file,
                         pipe=True,
@@ -130,6 +174,7 @@ class TTSEngine:
             except asyncio.TimeoutError:
                 log.warning("TTS playback timed out for %r — resetting speaking lock.", text[:40])
             finally:
+                was_interrupted = self._interrupted
                 if stream_task and not stream_task.done():
                     stream_task.cancel()
                 if pipe_r_file is not None:
@@ -137,6 +182,17 @@ class TTSEngine:
                         pipe_r_file.close()
                     except OSError:
                         pass
-                # Brief tail guard so trailing speaker-bleed echo isn't re-captured
-                await asyncio.sleep(0.12)
+                # Ensure old AudioPlayer thread has fully exited before releasing lock (prevents libopus SIGABRT)
+                if was_interrupted:
+                    player = getattr(vc, "_player", None)
+                    if player is not None and player is not threading.current_thread() and player.is_alive():
+                        await asyncio.to_thread(player.join, 1.0)
+                self._active_done = None
+                self._active_stream_task = None
+                self._active_vc = None
+                self.is_interruptible = False
+                # Brief tail guard for normal speech; skip delay when interrupted so reply is instant
+                if not was_interrupted:
+                    await asyncio.sleep(0.12)
                 self.is_speaking = False
+            return not was_interrupted
