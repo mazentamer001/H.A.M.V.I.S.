@@ -203,9 +203,14 @@ _guild_locks: dict[int, asyncio.Lock] = {}
 _desired_channel: dict[int, int | None] = {}
 # Active "wake <member>" channel-bounce tasks per guild
 _wake_tasks: dict[int, asyncio.Task] = {}
-# Active 5-minute idle-joke background tasks per guild
+# Active 5-minute idle-joke background tasks & per-guild toggle (default: ON)
 _idle_joke_tasks: dict[int, asyncio.Task] = {}
+_joke_mode: dict[int, bool] = {}
 IDLE_JOKE_INTERVAL_SEC = 300.0  # 5 minutes without speaking or playing music
+
+
+def _is_joke_mode_on(guild_id: int) -> bool:
+    return _joke_mode.get(guild_id, True)
 
 
 def _stop_wake_task(guild_id: int) -> bool:
@@ -754,6 +759,24 @@ def _start_listening(vc: discord.VoiceClient) -> None:
             log.info("Volume decreased to %.0f%%", vol * 100)
             return
 
+        if action in ("joke_mode_on", "joke_mode_off"):
+            enabled = action == "joke_mode_on"
+            _joke_mode[vc.guild.id] = enabled
+            last_activity["ts"] = time.monotonic()
+            if not enabled:
+                tts.interrupt(vc)
+            log.info("Joke mode set to %s in guild %s", "ON" if enabled else "OFF", vc.guild.id)
+            should_auto_resume = music.suspend_for_tts(vc)
+            msg = (
+                "Joke mode is now turned on, sir."
+                if enabled
+                else "Joke mode is now turned off, sir."
+            )
+            await tts.speak(vc, msg)
+            if should_auto_resume:
+                music.resume(vc)
+            return
+
     async def on_wake(
         user_id: int,
         transcript: str,
@@ -820,6 +843,8 @@ def _start_listening(vc: discord.VoiceClient) -> None:
                 "stop",
                 "volume_up",
                 "volume_down",
+                "joke_mode_on",
+                "joke_mode_off",
                 "leave",
             ):
                 busy_flag["active"] = True
@@ -961,6 +986,9 @@ def _start_listening(vc: discord.VoiceClient) -> None:
                     elif tool_name == "mute_member":
                         act = "mute_member" if tool_args.get("mute", True) else "unmute_member"
                         await _execute_action(act, str(tool_args.get("member_name", "")).strip(), user_id)
+                    elif tool_name == "set_joke_mode":
+                        act = "joke_mode_on" if tool_args.get("enabled", True) else "joke_mode_off"
+                        await _execute_action(act, None, user_id)
                     elif tool_name == "leave_channel":
                         await _execute_action("leave", None, user_id, spoken_reply=reply)
                 return
@@ -1020,8 +1048,8 @@ def _start_listening(vc: discord.VoiceClient) -> None:
                 await asyncio.sleep(5.0)
                 if not vc.is_connected():
                     break
-                # Any outbound audio (music/singing OR speaking) or active command resets the 5-min timer
-                if vc.is_playing() or tts.is_speaking or busy_flag["active"]:
+                # Pause timer when joke mode is off, or when playing music / speaking / busy
+                if not _is_joke_mode_on(guild_id) or vc.is_playing() or tts.is_speaking or busy_flag["active"]:
                     last_activity["ts"] = time.monotonic()
                     continue
                 if (time.monotonic() - last_activity["ts"]) < IDLE_JOKE_INTERVAL_SEC:
@@ -1032,9 +1060,10 @@ def _start_listening(vc: discord.VoiceClient) -> None:
 
                 last_activity["ts"] = time.monotonic()
                 joke = await brain.generate_idle_joke()
-                # Re-verify nothing started while Gemini generated the joke
+                # Re-verify nothing started and joke mode is still on while Gemini generated
                 if (
-                    not vc.is_connected()
+                    not _is_joke_mode_on(guild_id)
+                    or not vc.is_connected()
                     or vc.is_playing()
                     or tts.is_speaking
                     or busy_flag["active"]
@@ -1194,6 +1223,8 @@ async def on_ready() -> None:
         "Shuffling your playlist, sir.",
         "Stopped, sir.",
         "Goodbye, sir.",
+        "Joke mode is now turned on, sir.",
+        "Joke mode is now turned off, sir.",
         "Nothing is playing, sir.",
         "Nothing is paused, sir.",
         "I could not find that song, sir.",
@@ -1460,6 +1491,25 @@ async def cmd_ask(ctx: commands.Context, *, question: str) -> None:
         if vc.is_playing():
             music.stop(vc)
         await tts.speak(vc, answer)
+
+
+@bot.command(name="jokes", aliases=["jokemode"])
+async def cmd_jokes(ctx: commands.Context, state: str = "") -> None:
+    """Toggle or check 5-minute idle joke mode (!hamvis jokes on/off)."""
+    if not ctx.guild:
+        return
+    s = state.strip().lower()
+    if s in ("on", "true", "enable", "enabled"):
+        _joke_mode[ctx.guild.id] = True
+    elif s in ("off", "false", "disable", "disabled"):
+        _joke_mode[ctx.guild.id] = False
+        if ctx.guild.voice_client:
+            tts.interrupt(ctx.guild.voice_client)
+    elif s:
+        await ctx.send("Use `!hamvis jokes on` or `!hamvis jokes off`, sir.")
+        return
+    status = "ON" if _is_joke_mode_on(ctx.guild.id) else "OFF"
+    await ctx.send(f"Joke mode is **{status}**, sir.")
 
 
 @bot.command(name="status")

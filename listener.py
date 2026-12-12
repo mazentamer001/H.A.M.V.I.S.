@@ -271,7 +271,7 @@ _BARE_START_REGEX = re.compile(
     re.IGNORECASE,
 )
 _DIRECT_CMD_ANYWHERE_RE = re.compile(
-    rf"(?:^|\s){_NAME_VARIANTS}[\s,.:;!?،؟-]+(?:play|queue|cue|shuffle|stop|pause|resume|continue|skip|next|mute|unmute|shut|kick|wake|leave|disconnect|volume|get\s+out|شغل|شغلي|وقف|كمل)\b",
+    rf"(?:^|\s){_NAME_VARIANTS}[\s,.:;!?،؟-]+(?:play|queue|cue|shuffle|stop|pause|resume|continue|skip|next|mute|unmute|shut|kick|wake|leave|disconnect|volume|get\s+out|joke\s+mode|jokes|شغل|شغلي|وقف|كمل)\b",
     re.IGNORECASE,
 )
 _SERVICE_CMD_RE = re.compile(
@@ -354,6 +354,17 @@ class WakeWordDetector:
                 return ("playlist", None)
             if song:
                 return ("play", song)
+
+        if re.search(
+            r"\b(?:(?:turn\s+on|enable)\s+(?:joke\s+mode|jokes)|(?:joke\s+mode|jokes)\s+on|turn\s+(?:joke\s+mode|jokes)\s+on)\b",
+            rest_clean,
+        ):
+            return ("joke_mode_on", None)
+        if re.search(
+            r"\b(?:(?:turn\s+off|disable|stop)\s+(?:joke\s+mode|jokes)|(?:joke\s+mode|jokes)\s+off|turn\s+(?:joke\s+mode|jokes)\s+off|no\s+more\s+jokes)\b",
+            rest_clean,
+        ):
+            return ("joke_mode_off", None)
 
         if re.match(r"^(?:skip|next)\b", rest_clean):
             return ("skip", None)

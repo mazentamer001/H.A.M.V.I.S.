@@ -22,7 +22,7 @@ SYSTEM_PROMPT = (
     "Seif=DrAlaaMohsen, Hassan=DrAmrOthman, Rawan=Prof waelfikry, Amgad=drkhello, "
     "Norhan=drhossamhassan, Youstina=drhananhindy, Yehya=drmakram, Dr Ahmed Hamed=drahmedhamed. "
     "CRITICAL RULE: If the user asks to play a song, play or shuffle a playlist, skip, pause, "
-    "resume/continue, stop music, change volume, kick/disconnect someone from voice, wake up a member "
+    "resume/continue, stop music, change volume, turn joke mode on or off, kick/disconnect someone from voice, wake up a member "
     "by moving them between channels, mute/shut up or unmute a member, or leave the channel, "
     "you MUST invoke the corresponding function tool call — do NOT reply with only text like 'Right away, sir.' "
     "For normal questions or conversation, answer concisely in 1 to 2 short spoken sentences "
@@ -87,6 +87,11 @@ def mute_member(member_name: str, mute: bool = True) -> str:
     return "ok"
 
 
+def set_joke_mode(enabled: bool) -> str:
+    """Turn idle joke mode on (enabled=True) or off (enabled=False)."""
+    return "ok"
+
+
 def leave_channel() -> str:
     """Disconnect H.A.M.V.I.S. from the Discord voice channel. ONLY call when the user explicitly asks H.A.M.V.I.S. to leave, disconnect, or get out."""
     return "ok"
@@ -104,6 +109,7 @@ _TOOL_FUNCS = [
     kick_from_voice,
     wake_member,
     mute_member,
+    set_joke_mode,
     leave_channel,
 ]
 
